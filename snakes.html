@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Snakes & Ladders LAN</title>
+<style>
+body{font-family:system-ui,Arial;background:#07111a;color:#e6eef6;margin:0;padding:12px}
+.wrap{display:flex;gap:12px;flex-wrap:wrap}
+.card{background:#0b1722;padding:12px;border-radius:10px;border:1px solid #12202a;min-width:260px}
+input,button,select{padding:8px;border-radius:8px;border:1px solid #12202a;background:#08141a;color:#e6eef6}
+.players div{margin:6px 0;padding:6px;border-radius:6px;background:#071623}
+.log{height:150px;overflow:auto;font-size:13px;color:#a9b9c7}
+.square{fill:#13313f;stroke:#07161b;stroke-width:1}
+</style>
+</head>
+<body>
+<h2>Snakes & Ladders LAN</h2>
+<div class="wrap">
+<div class="card">
+  <div><b>Your name</b></div>
+  <input id="nick" placeholder="type nick"><button id="setNick">Set</button>
+  <div style="height:8px"></div>
+  <div><b>Room</b></div>
+  <input id="room" value="001">
+  <div style="height:8px"></div>
+  <button id="create">Create Lobby</button>
+  <div style="height:8px"></div>
+  <button id="join">Join</button>
+  <div style="height:8px"></div>
+  <button id="roll">Roll</button>
+  <div style="height:8px"></div>
+  <button id="leave">Leave</button>
+</div>
+
+<div class="card" style="flex:1">
+  <div style="display:flex;justify-content:space-between">
+    <div id="status">Lobby</div>
+    <div id="dice">-</div>
+  </div>
+  <svg id="board" width="500" height="500"></svg>
+  <div style="display:flex;gap:12px;margin-top:8px">
+    <div style="flex:1">
+      <div><b>Players</b></div>
+      <div class="players" id="players"></div>
+    </div>
+    <div style="width:260px">
+      <div><b>Activity</b></div>
+      <div class="log" id="log"></div>
+    </div>
+  </div>
+</div>
+</div>
+
+<script>
+const API='snakes_api.php';
+let STATE=null;
+let NICK='';
+
+async function api(act,data){
+    data=data||{};
+    const params=new URLSearchParams();
+    for(const k in data) params.append(k,data[k]);
+    const res=await fetch(API+'?action='+encodeURIComponent(act)+'&room='+encodeURIComponent(document.getElementById('room').value),{
+        method:'POST',
+        headers:{'Content-Type':'application/x-www-form-urlencoded'},
+        body: params
+    });
+    return res.json();
+}
+
+document.getElementById('setNick').onclick=async function(){
+    const val=document.getElementById('nick').value.trim();
+    if(!val) return alert('Type nick');
+    const res=await api('setnick',{nick:val});
+    if(!res.ok) return alert(res.msg||'Error');
+    NICK=val; alert('Nick set: '+NICK); poll();
+};
+document.getElementById('create').onclick=async function(){
+    if(!NICK) return alert('Set nick first');
+    const res=await api('create',{}); if(!res.ok) return alert(res.msg);
+    STATE=res.state; renderAll();
+};
+document.getElementById('join').onclick=async function(){
+    if(!NICK) return alert('Set nick first');
+    const res=await api('join',{}); if(!res.ok) return alert(res.msg);
+    STATE=res.state; renderAll();
+};
+document.getElementById('roll').onclick = async function() {
+    if(!NICK) return alert('Set nick first');
+
+    // Roll dice
+    let res = await api('roll', {});
+    if(!res.ok) return alert(res.msg);
+    STATE = res.state;
+    renderAll();
+
+    // Automatically move pawn after a short delay
+    if(STATE.dice > 0){
+        await new Promise(r => setTimeout(r, 500)); // optional delay for effect
+        res = await api('move', {});
+        if(!res.ok) return alert(res.msg);
+        STATE = res.state;
+        renderAll();
+    }
+};
+
+document.getElementById('leave').onclick=async function(){
+    if(!NICK) return alert('Set nick first');
+    const res=await api('leave',{}); if(!res.ok) return alert(res.msg);
+    STATE=res.state; renderAll();
+};
+
+async function poll(){
+    try{
+        const res=await api('state',{});
+        if(res.ok){ STATE=res.state; renderAll(); }
+    }catch(e){}
+}
+setInterval(poll,1200);
+poll();
+
+const board=document.getElementById('board');
+function drawBoard(){
+    board.innerHTML='';
+    const N=10, size=50;
+
+    // Draw squares & numbers
+    for(let y=0;y<N;y++){
+        for(let x=0;x<N;x++){
+            const rect=document.createElementNS('http://www.w3.org/2000/svg','rect');
+            rect.setAttribute('x',x*size); rect.setAttribute('y',y*size);
+            rect.setAttribute('width',size); rect.setAttribute('height',size);
+            rect.setAttribute('class','square');
+            board.appendChild(rect);
+
+            const txt=document.createElementNS('http://www.w3.org/2000/svg','text');
+            txt.setAttribute('x',x*size+25); txt.setAttribute('y',y*size+30);
+            txt.setAttribute('fill','#a9b9c7'); txt.setAttribute('font-size','12');
+            txt.setAttribute('text-anchor','middle'); txt.setAttribute('dominant-baseline','middle');
+            const num=(10-y-1)*10+(x+1);
+            txt.textContent=num;
+            board.appendChild(txt);
+        }
+    }
+
+    // Draw ladders (green)
+    if(STATE && STATE.ladders){
+        for(const start in STATE.ladders){
+            const end = STATE.ladders[start];
+            const s=numToXY(parseInt(start)), e=numToXY(end);
+            const line=document.createElementNS('http://www.w3.org/2000/svg','line');
+            line.setAttribute('x1',s.x); line.setAttribute('y1',s.y);
+            line.setAttribute('x2',e.x); line.setAttribute('y2',e.y);
+            line.setAttribute('stroke','#22c55e'); line.setAttribute('stroke-width',4);
+            board.appendChild(line);
+        }
+    }
+
+    // Draw snakes (red dashed)
+    if(STATE && STATE.snakes){
+        for(const start in STATE.snakes){
+            const end = STATE.snakes[start];
+            const s=numToXY(parseInt(start)), e=numToXY(end);
+            const line=document.createElementNS('http://www.w3.org/2000/svg','line');
+            line.setAttribute('x1',s.x); line.setAttribute('y1',s.y);
+            line.setAttribute('x2',e.x); line.setAttribute('y2',e.y);
+            line.setAttribute('stroke','#ef4444'); line.setAttribute('stroke-width',4);
+            line.setAttribute('stroke-dasharray','5,5'); // dashed for snake
+            board.appendChild(line);
+        }
+    }
+}
+
+drawBoard();
+
+function numToXY(n){ 
+    const size=50, row=Math.floor((n-1)/10), col=(row%2===0? (n-1)%10 : 9-(n-1)%10);
+    const x=col*size+25, y=(9-row)*size+25;
+    return {x,y};
+}
+
+function renderAll(){
+    drawBoard();
+    document.getElementById('status').innerText=STATE?STATE.phase:'No room';
+    document.getElementById('dice').innerText=STATE?STATE.dice:'-';
+    
+    const playersEl=document.getElementById('players');
+    playersEl.innerHTML='';
+    if(STATE && STATE.players){
+        for(let p of STATE.players){
+            const el=document.createElement('div');
+            el.innerHTML=(p.user===NICK?'<b>'+p.user+'</b>':p.user)+' ('+p.pos+')';
+            playersEl.appendChild(el);
+        }
+    }
+
+    const logEl=document.getElementById('log'); logEl.innerHTML='';
+    if(STATE && STATE.log){
+        for(let item of STATE.log.slice(-40)){
+            const d=new Date(item.t*1000);
+            const hh=('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2);
+            const div=document.createElement('div');
+            div.innerHTML='<span style="color:#6f8b9a">['+hh+']</span> '+item.msg;
+            logEl.appendChild(div);
+        }
+        logEl.scrollTop=logEl.scrollHeight;
+    }
+
+    // pawns
+    if(STATE && STATE.players){
+        const size=50;
+    const startOffset=20; // starting area offset
+    for(let i=0;i<STATE.players.length;i++){
+        const p=STATE.players[i];
+        let xy;
+        if(p.pos===0){
+            // stack pawns neatly in start area
+            xy = { x: startOffset + i*30, y: 500 - startOffset };
+        } else {
+            xy = numToXY(p.pos);
+        }
+        const circle=document.createElementNS('http://www.w3.org/2000/svg','circle');
+        circle.setAttribute('cx',xy.x);
+        circle.setAttribute('cy',xy.y);
+        circle.setAttribute('r',12);
+        circle.setAttribute('fill', i===0?'#ef4444':i===1?'#22c55e':i===2?'#eab308':'#3b82f6');
+        circle.setAttribute('stroke','#07161b');
+        circle.setAttribute('stroke-width','2');
+        board.appendChild(circle);
+    }
+    }
+}
+</script>
+</body>
+</html>
